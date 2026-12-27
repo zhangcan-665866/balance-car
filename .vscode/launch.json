@@ -1,0 +1,66 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "01 整车控制仿真 · 电脑单步（无需接板）",
+            "type": "cppdbg",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "externalConsole": false,
+            "program": "${workspaceFolder}/build/CarTest.exe",
+            "preLaunchTask": "R4 编译整车控制测试",
+            "miDebuggerPath": "C:/mingw64/bin/gdb.exe",
+            "stopAtEntry": true,
+            "environment": [
+                {
+                    "name": "PATH",
+                    "value": "C:/mingw64/bin;${env:PATH}"
+                }
+            ]
+        },
+        {
+            "name": "02 实板 · ST-LINK 下载并调试（会覆盖固件）",
+            "type": "cppdbg",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "externalConsole": false,
+            "program": "${workspaceFolder}/build/R4.elf",
+            "targetArchitecture": "arm",
+            "preLaunchTask": "R4 编译 STM32 固件",
+            "miDebuggerPath": "${workspaceFolder}/.tools/gcc/bin/arm-none-eabi-gdb.exe",
+            "miDebuggerArgs": "--se=\"${workspaceFolder}/build/R4.elf\"",
+            "debugServerPath": "${workspaceFolder}/.tools/ocd/bin/openocd.exe",
+            "debugServerArgs": "-s \"${workspaceFolder}/.tools/ocd/openocd/scripts\" -f \"${workspaceFolder}/debug.cfg\"",
+            "serverStarted": "Listening on port 3333 for gdb connections",
+            "filterStderr": true,
+            "filterStdout": true,
+            "serverLaunchTimeout": 15000,
+            "customLaunchSetupCommands": [
+                {
+                    "text": "-target-select extended-remote 127.0.0.1:3333",
+                    "ignoreFailures": false
+                },
+                {
+                    "text": "-interpreter-exec console \"monitor reset halt\"",
+                    "ignoreFailures": false
+                },
+                {
+                    "text": "-target-download",
+                    "ignoreFailures": false
+                },
+                {
+                    "text": "-interpreter-exec console \"monitor reset halt\"",
+                    "ignoreFailures": false
+                },
+                {
+                    "text": "-break-insert -t main",
+                    "ignoreFailures": false
+                }
+            ],
+            "launchCompleteCommand": "exec-continue",
+            "stopAtEntry": false
+        }
+    ]
+}

@@ -1,0 +1,24 @@
+{
+    "files.encoding": "utf8",
+    "files.exclude": {
+        "**/.tools": true
+    },
+    "search.exclude": {
+        "**/.tools": true,
+        "**/build": true
+    },
+    "files.watcherExclude": {
+        "**/.tools/**": true
+    },
+    "C_Cpp.default.configurationProvider": "",
+    "C_Cpp.codeAnalysis.clangTidy.args": [
+        "--extra-arg=--target=arm-none-eabi",
+        "--extra-arg=-mcpu=cortex-m3",
+        "--extra-arg=-mthumb",
+        "--extra-arg=-mfloat-abi=soft"
+    ],
+    "editor.inlayHints.enabled": "off",
+    "files.associations": {
+        "*.h": "c"
+    }
+}
