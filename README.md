@@ -68,6 +68,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File build.ps1 board
 
 ## 移植依据
 
-源码来自你提供的 `程序源码-有注释版/平衡车程序/06-平衡车程序优化`。复用了中文注释版 PID、三环初值、字模、寄存器定义、标准外设库和时钟代码。沿用第 06 课的算法顺序和蓝牙协议，按 R4 改成 USART2 单串口、TIM1 PWM、TIM2/TIM3 编码器和共享软件 I²C。没有引入遥控器专用的 NRF24L01 或备用 DRV8701 硬件。GCC 启动汇编和 CMSIS 内核头来自本机 STM32Cube_FW_F1_V1.8.7，外设由标准库配置。
+源码来自你提供的 `程序源码-有注释版/复用了中文注释版 PID、三环初值、字模、寄存器定义、标准外设库和时钟代码。按 R4 改成 USART2 单串口、TIM1 PWM、TIM2/TIM3 编码器和共享软件 I²C。没有引入遥控器专用的 NRF24L01 或备用 DRV8701 硬件。GCC 启动汇编和 CMSIS 内核头来自本机 STM32Cube_FW_F1_V1.8.7，外设由标准库配置。
 
 [ST 引脚表](https://www.st.com/resource/en/datasheet/stm32f103c8.pdf) 可查定时器与串口复用。[RM0008](https://www.st.com/resource/en/reference_manual/rm0008-.pdf) 可查定时器及独立看门狗。[东芝 TB6612FNG 数据手册](https://toshiba.semicon-storage.com/info/datasheet_en_20141001.pdf?did=10660) 可查 STBY、方向和 PWM 的对应关系。
