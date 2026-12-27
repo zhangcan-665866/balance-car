@@ -1,3 +1,4 @@
+// 电机驱动模块（TB6612/PWM/方向/停机）：初始化驱动，设置左右轮输出并提供停机接口。
 #include "Board.h"
 #include "Config.h"
 #include "Drive.h"

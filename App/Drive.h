@@ -1,3 +1,4 @@
+// 驱动换算模块（电机方向/PWM占空比）：将有符号百分比转换为方向位和定时器比较值。
 #pragma once
 #include <stdint.h>
 

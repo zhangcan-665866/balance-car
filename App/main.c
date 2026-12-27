@@ -1,121 +1,176 @@
-/* 江协平衡车第 06 课 → R4 扩展板 / STM32F103C8T6 标准库版
- *
- * 从 main 开始读。初始化只运行一次，while 循环反复执行。
- *   1 ms 看按键，10 ms 读姿态并控制电机，50 ms 读轮速，100 ms 刷新显示内容。
- *   SysTick 中断只计时，串口中断只收字节，运算和 I²C 通信全部在主循环。
- * 默认上电待机。适配自己的机械参数见 Config.h，接线和函数声明见 Board.h。
- */
+// 主程序调度模块（初始化/控制周期/安全停机/OLED）：初始化硬件，周期采样并执行控制与显示。
+/* R4 双环平衡控制。按住 SW1 等待提示，松开后启动。 */
 #include "Board.h"
 #include "Config.h"
-#include "Car.h"
+#include "Trial.h"
 #include "Remote.h"
-#include <stddef.h>
+#include "Text.h"
+#include <string.h>
+#include <stdlib.h>
+static void Screen(void);
+extern const uint8_t OLED_F6x8[][6];
+static char lines[8][22];
+static uint8_t block;
+uint8_t imuOK, oledOK;
 
-Sample raw;                    // 调试器可展开 raw，看 ax、ay、az、gx、gy、gz
-uint8_t imuOK, oledOK, key;
-uint32_t sampleMs, maxCycleMs;
-static uint32_t lastAngle, lastWheel, lastKey, lastUI, lastDraw, lastRetry;
-static uint8_t watchdogStarted;
-
-// 键号连续相同 20 次才接受，免得机械触点弹跳造成一次操作触发多次。
-static void ReadKeys(uint32_t now)
+// 每帧 8 行，每行 21 个字符。分批发送，避免 OLED 长时间占用 MPU 共用的 I2C。
+static uint8_t Draw(void)
 {
-    static uint8_t candidate, same;
-    uint8_t value = Key_Read();
-    if (value != candidate) { candidate = value; same = 0; }
-    if (same < 20) ++same;
-    if (same == 20) key = candidate;
-    Car_Key(key, now);
+    if (!block) Screen();
+    unsigned row = block / 7, col = (block % 7) * 3;
+    unsigned x = col * 6;
+    uint8_t pos[] = {0xB0 | row, 0x10 | (x >> 4), x & 15};
+    uint8_t pixels[18] = {0};
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned c = (uint8_t)lines[row][col + i];
+        if (c >= 32 && c < 127)
+            for (unsigned k = 0; k < 6; ++k)
+                pixels[6 * i + k] = OLED_F6x8[c - 32][k];
+    }
+    if (!Bus_Write(OLED_ADDR, 0, pos, sizeof pos) ||
+        !Bus_Write(OLED_ADDR, 0x40, pixels, sizeof pixels)) return 0;
+    block = (block + 1) % 56;
+    return 1;
 }
 
-static void Control(uint32_t now)
+// 每行最多显示 21 个字符，行末预留字符串结束符。
+static void Number(unsigned row,const char *label,float value)
 {
-    sampleMs = now - lastAngle; // 无符号减法也适用于毫秒计数从最大值回到零
-    lastAngle = now;
-    uint32_t started = now;
-    // &raw 给出地址，让 MPU_Read 把六个结果写到同一份结构体。失败时不用旧样本。
-    if (imuOK) imuOK = MPU_Read(&raw);
-    Car_Sample(imuOK ? &raw : NULL, now, sampleMs);
+    strcpy(lines[row],label);
+    Text_Add(lines[row],sizeof lines[row],value);
+}
+static void Append(unsigned row,const char *label,float value)
+{
+    strncat(lines[row],label,sizeof lines[row]-strlen(lines[row])-1);
+    Text_Add(lines[row],sizeof lines[row],value);
+}
 
-    if (now - lastWheel >= 50u) {
-        int16_t dl = Encoder_Delta(TIM2); // 左轮 J6
-        int16_t dr = Encoder_Delta(TIM3); // 右轮 J7
-        Car_Wheels(dl, dr, now - lastWheel);
-        lastWheel = now;
-    }
-
-    uint32_t used = Millis() - started;
-    if (used > maxCycleMs) maxCycleMs = used;
-    if (used >= 10u) Car_Stop(TIMING_FAULT);
-    // I²C 采样期间也可能按下 SW4。即将写入驱动前再查一次硬件和输出范围。
-    if (car.state == RUNNING &&
-        (!DRIVE_VERIFIED || !GPIO_ReadInputDataBit(GPIOB, KEY4_PIN) ||
-         (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) ||
-         car.leftPWM > TRIAL_PWM_MAX || car.leftPWM < -TRIAL_PWM_MAX ||
-         car.rightPWM > TRIAL_PWM_MAX || car.rightPWM < -TRIAL_PWM_MAX))
-        Car_Stop(STOPPED);
-    if (car.state == RUNNING) {
-        // 仅首次真正运行时开启独立看门狗。主循环卡死时硬件复位，复位后要重新按键。
-        if (!watchdogStarted) {
-            IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-            IWDG_SetPrescaler(IWDG_Prescaler_32);
-            IWDG_SetReload(124); // 按 40 kHz 典型 LSI 约 100 ms，实际有偏差
-            IWDG_ReloadCounter();
-            IWDG_Enable();
-            watchdogStarted = 1;
+static void Screen(void)
+{
+    memset(lines,0,sizeof lines);
+    strcpy(lines[0],OLED_TITLE);
+    Number(1,"P ",AnglePID.Kp);
+    Append(1," D ",AnglePID.Kd);
+    Number(2,"Angle ",angle);
+    Number(3,"L ",t.left);
+    Number(4,"R ",t.right);
+    strcpy(lines[5],t.message);
+    if(t.stopReason) {
+        // 停机快照保留到下次启动，Angle 仍显示当前角度。
+        Number(3,"L ",t.stopLeft);
+        Append(3," R ",t.stopRight);
+        Number(4,"STOP ANG ",t.stopAngle);
+        Number(6,"PWM ",t.stopPWM);
+        Append(6," PK ",t.peakPWM);
+        if(t.phase==LOCKED) strcpy(lines[0],t.stopReason);
+        // 运行时不依赖刷屏，结束后回看低速缺反馈记录。
+        if(t.warnMask && (t.phase==COOL || t.phase==LOCKED))
+            strncat(lines[0],t.warnMask==3?" WARN LR":t.warnMask==1?" WARN L":" WARN R",sizeof lines[0]-1-strlen(lines[0]));
+        if(t.phase==FINISHED && !strncmp(t.stopReason,"STALL ",6)) {
+            strcpy(lines[0],"STALL TOTAL S50");
         }
-        Motor_Set(car.leftPWM, car.rightPWM);
     } else {
-        Motor_Stop();
+        Number(6,"Vk ",SpeedPID.Kp);
+        Append(6," Vi ",SpeedPID.Ki);
     }
-    if (watchdogStarted) IWDG_ReloadCounter();
+    strcpy(lines[7],t.phase==FINISHED ? "POWER OFF" :
+           t.phase==ARMED || t.phase==SETTLE ? "SW1 OR SW4 STOP" : "MOTOR LOCKED");
+}
+
+static unsigned Keys(void)
+{
+    uint16_t a=GPIOA->IDR,b=GPIOB->IDR;
+    return ((a&KEY1_PIN)?0:K1) | ((a&KEY2_PIN)?0:K2) |
+           ((b&KEY3_PIN)?0:K3) | ((b&KEY4_PIN)?0:K4);
+}
+static int Debugging(void)
+{
+    return (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk)!=0;
+}
+
+// 蓝牙每 100 ms 上报一次。字段顺序与手机端协议一致，轮速单位为转/秒。
+static void Report(uint32_t now)
+{
+    static uint32_t sent;
+    if(t.phase!=ACTIVE || now-sent<TELEMETRY_PERIOD_MS) return;
+    sent=now;
+    const float values[]={angle,Trial_PeakCommand(),t.left,t.right,
+        AnglePID.Target,t.speedL,t.speedR,
+    };
+    char buf[112]="[pd";
+    for(unsigned i=0;i<sizeof values/sizeof values[0];i++) {
+        strcat(buf,",");
+        Text_Add(buf,sizeof buf,values[i]);
+    }
+    strcat(buf,"]");
+    Serial_Send(buf);
 }
 
 int main(void)
 {
-    /* 第一部分，初始化。先关驱动，随后才打开各个外设。 */
     Motor_Lock();
-    Clock_InitTick();                // 8 MHz 外部晶振，经 PLL 到 72 MHz
-    KeyLED_Init();                   // SW1~SW4 上拉输入，PC13 指示灯
-    Serial_Init();                   // USART2 蓝牙或 USB 转 TTL
-    Encoder_Init();                  // TIM2 和 TIM3 编码器接口
-    Motor_Init();                    // TIM1 两路 20 kHz PWM，初始占空比为零
-    Bus_Init();                      // J10、J11 共用 PB6 / PB7
-    Car_Init(GEAR_RATIO, DRIVE_VERIFIED);
-    while (Millis() < 100u) { }      // 等传感器和屏幕上电，运行时不再长延时
-    oledOK = OLED_Init();
-    imuOK = MPU_Init();
-    OLED_Show();
-    lastAngle = lastWheel = lastKey = lastRetry = lastUI = lastDraw = Millis();
-
-    /* 第二部分，循环调度。先处理停机，再处理控制，最后利用剩余时间刷新屏幕。 */
+    Clock_InitTick();
+    KeyLED_Init();
+    Motor_Init();
+    Motor_Stop();
+    Encoder_Init();
+    Bus_Init();
+    Trial_Init();
+    Serial_Init();
+    while (Millis()<OLED_STARTUP_DELAY_MS) {}
+    oledOK=OLED_Init();
+    if (!oledOK) for (;;) {}
+    imuOK=MPU_Init();
+    IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+    IWDG_SetPrescaler(IWDG_Prescaler_32);
+    IWDG_SetReload(99);
+    IWDG_ReloadCounter();
+    IWDG_Enable();
+    uint32_t last=Millis(), drawAt=last;
     while (1) {
-        uint32_t now = Millis();
-        // 独立读取 SW4，哪怕与别的键同时按下也优先停机。调试器连接时禁止驱动。
-        if (!GPIO_ReadInputDataBit(GPIOB, KEY4_PIN) ||
-            (car.state == RUNNING && (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk)))
-            Car_Stop(STOPPED);
-        Serial_Poll();               // 取串口接收队列里的字节，处理完整的 [命令]
-        if (now != lastKey) {
-            lastKey = now;
-            ReadKeys(now);
+        Serial_Poll();
+        if (car.state==STOPPED) { Motor_Stop(); Trial_Stop("BT STOP"); }
+        uint32_t now=Millis();
+        if (t.phase==ACTIVE) {
+            unsigned key=Keys();
+            if (Debugging()) Trial_Stop("STOP");
+            else Trial_CheckStop(key,now);
+            if(t.phase==ACTIVE && now-last>CONTROL_LATE_MS) Trial_Stop("TIMING");
         }
-        if (car.state != RUNNING && GPIO_ReadOutputDataBit(GPIOB, STBY))
-            Motor_Stop();            // 收到停止命令后，不用等下一次 10 ms 控制
-        if (now - lastAngle >= 10u) Control(now);
-        LED_Set(car.state == RUNNING);
-        if (now - lastRetry >= 1000u && !imuOK) {
-            lastRetry = now;
-            imuOK = MPU_Init();      // 传感器恢复后重新校准，仍需手动启动
+        if (t.phase!=FINISHED && now-last>=CONTROL_PERIOD_MS) {
+            Sample raw;
+            if (imuOK) imuOK=MPU_Read(&raw);
+            Trial_Step(imuOK ? &raw : NULL,now,now-last,Keys(),Debugging(),
+                       Encoder_Delta(TIM2),Encoder_Delta(TIM3));
+            last=now;
+            // 提交前再次核对，读传感器期间松键也要撤销输出。
+            if (t.phase==ACTIVE) {
+                unsigned key=Keys();
+                if (Debugging() || (key & ~K1) || !oledOK || !imuOK ||
+                    Millis()-now>=CONTROL_PERIOD_MS ||
+                    abs(t.pwmL)>HOLD_PEAK_PWM || abs(t.pwmR)>HOLD_PEAK_PWM ||
+                    ((t.pwmL || t.pwmR) && t.pwmL*t.pwmR<=0)) Trial_Stop("INTERLOCK");
+                else Trial_CheckStop(key,Millis());
+                if(t.phase!=ACTIVE) Motor_Stop();
+                else if (t.pwmL || t.pwmR) { Motor_Set(t.pwmL,t.pwmR); LED_Set(1); }
+                else {
+                    Motor_Stop();
+                    LED_Set(1); // 运行指示，直立时即使 PWM 为零也能看出已启动
+                }
+            }
         }
-        if (now - lastUI >= 100u) {
-            lastUI = now;
-            OLED_Show();             // 更新内存里的字符串
-            Remote_SendPlot();       // 如果开启回传，每秒发送 10 组数据
+
+        Report(now);
+        Remote_ReportDrive(now);
+        if (t.phase!=ACTIVE) {
+            Motor_Stop();
+            LED_Set(0);
+            if (oledOK && now-drawAt>=OLED_REFRESH_MS && (t.phase==FINISHED || Millis()-last<OLED_IDLE_DRAW_WINDOW_MS)) {
+                drawAt=now;
+                oledOK=Draw();
+                if (!oledOK) Trial_Stop("OLED LOST");
+            }
         }
-        if (oledOK && now - lastDraw >= 2u && Millis() - lastAngle < 7u) {
-            lastDraw = now;
-            oledOK = OLED_Step();    // 总线一次只发一个字符，避免长时间占用
-        }
+        IWDG_ReloadCounter();
     }
 }

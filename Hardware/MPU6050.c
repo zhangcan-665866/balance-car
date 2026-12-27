@@ -1,3 +1,4 @@
+// 传感器模块（MPU6050/加速度/陀螺仪）：配置器件并读取原始采样，供姿态解算使用。
 #include "Board.h"
 #include "Balance.h"
 #include "Config.h"

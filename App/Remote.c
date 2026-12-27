@@ -1,16 +1,39 @@
+// 遥控通信模块（串口协议/参数调整/状态上报）：解析收到的命令并报告运行数据。
 /* 第 06 课蓝牙文本协议。中断只收字节，拆包、校验和修改参数在主循环执行。
- * 例如 [slider,AngleKp,5.2]、[joystick,0,25,-10,0]。 */
+ * 例如 [slider,AngleKp,5]、[stop]。 */
 #include "Remote.h"
-#ifdef R4_EASY
-#include "Trial.h"
-#endif
-#include "Car.h"
+#include "Config.h"
 #include "Text.h"
+#include "Settings.h"
+#include "Trial.h"
+#include "Car.h"
+
 #include <string.h>
 
 static char packet[96];
 static uint8_t count, receiving;
 static uint32_t lastByte;
+
+// 单独发目标、左轮实测、右轮实测（转/秒），保持原 pd 帧字段不变。
+void Remote_ReportDrive(uint32_t now)
+{
+    static uint32_t sent;
+    static int moving;
+    if(t.phase!=ACTIVE) { moving=0; return; }
+    int requested=t.speedLevel!=0;
+    if(!requested && !moving) return;
+    if(requested && moving && now-sent<DRIVE_REPORT_PERIOD_MS) return;
+    moving=requested;
+    sent=now;
+    char buf[40]="[v,";
+    Text_Add(buf,sizeof buf,SpeedPID.Target);
+    strcat(buf,",");
+    Text_Add(buf,sizeof buf,t.speedL);
+    strcat(buf,",");
+    Text_Add(buf,sizeof buf,t.speedR);
+    strcat(buf,"]");
+    Serial_Send(buf);
+}
 
 void Remote_Clear(void) { receiving = count = 0; }
 
@@ -42,35 +65,6 @@ static uint8_t Number(const char *s, float *out)
     return 1;
 }
 
-static uint8_t Slider(const char *name, const char *value)
-{
-#if defined(R4_PD_TUNE) || defined(R4_EASY)
-    // 独立 PD 实验和按住运行版使用此白名单。整车蓝牙命令不变。
-    if (strcmp(name, "AngleKp") && strcmp(name, "AngleKd")) return 0;
-#endif
-    // 每项保存变量的地址。找到名称后，*item[i].field = v 就改到了原结构体。
-    static const struct { const char *name; float *field; } item[] = {
-        {"AngleKp",&AnglePID.Kp}, {"AngleKi",&AnglePID.Ki}, {"AngleKd",&AnglePID.Kd},
-        {"SpeedKp",&SpeedPID.Kp}, {"SpeedKi",&SpeedPID.Ki}, {"SpeedKd",&SpeedPID.Kd},
-        {"TurnKp",&TurnPID.Kp},   {"TurnKi",&TurnPID.Ki},   {"TurnKd",&TurnPID.Kd},
-        {"Offset",&AnglePID.OutOffset}
-    };
-    float v;
-    if (car.state == RUNNING || !Number(value, &v) || v < 0 || v > 100) return 0;
-#ifdef R4_EASY
-    // 只在待机且没有按键时调参。长按过程中和输出期间冻结增益。
-    if (t.phase!=LOCKED || t.lastKey || car.state!=CONFIG_REQUIRED) return 0;
-    if (v > (!strcmp(name,"AngleKp") ? 5.0f : 20.0f)) return 0;
-#endif
-    for (unsigned i = 0; i < sizeof item / sizeof item[0]; ++i) {
-        if (strcmp(name, item[i].name) == 0) {
-            *item[i].field = v;
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static void Parse(uint32_t now)
 {
     // 将逗号替换为字符串结束符，field 数组保存每段文本的起始地址。
@@ -91,25 +85,26 @@ static void Parse(uint32_t now)
         else if (!strcmp(field[1],"Plot") && !strcmp(field[2],"0")) car.plot = 0;
         else return;
     } else if (!strcmp(packet, "slider") && n == 3) {
-        if (!Slider(field[1], field[2])) { Serial_Send("[ERR]"); return; }
-    } else if (!strcmp(packet, "joystick") && n == 5) {
-        if (car.state != RUNNING) return;
-        float stick[4];
-        for (int i = 0; i < 4; i++) {
-            if (!Number(field[i+1], &stick[i]) || stick[i] < -100 || stick[i] > 100) return;
+        float value;
+        if (!Number(field[2], &value) || !Settings_Set(field[1], value)) {
+            Serial_Send("[ERR]"); return;
         }
-        // 顺序 LH、LV、RH、RV。沿用教程的缩放，目标范围 -4 到 +4 转/秒。
-        SpeedPID.Target = stick[1] / 25.0f;
-        TurnPID.Target = stick[2] / 25.0f;
-        car.lastStick = now;
-        return; // 连续摇杆帧不逐个回信
+    } else if (!strcmp(packet, "save")) {
+        if (n!=1 || !Settings_Save()) { Serial_Send("[ERR]"); return; }
+    } else if (n == 1) {
+        int direction;
+        if (!strcmp(packet,"forward")) direction=1;
+        else if (!strcmp(packet,"backward")) direction=-1;
+        else if (!strcmp(packet,"brake")) direction=0;
+        else return;
+        if (!Trial_Drive(direction,now)) { Serial_Send("[ERR]"); return; }
     } else return;
     Serial_Send("[OK]");
 }
 
 void Remote_Byte(uint8_t byte, uint32_t now)
 {
-    if (now - lastByte > 100u) Remote_Clear();
+    if (now - lastByte > REMOTE_FRAME_TIMEOUT_MS) Remote_Clear();
     lastByte = now;
     if (byte == '[') { receiving = 1; count = 0; return; }
     if (!receiving) return;
@@ -120,18 +115,4 @@ void Remote_Byte(uint8_t byte, uint32_t now)
     } else if (byte < 32 || byte > 126 || count >= sizeof packet - 1) {
         Remote_Clear(); // 丢弃整帧，保留一个位置给字符串末尾的零
     } else packet[count++] = (char)byte;
-}
-
-void Remote_SendPlot(void)
-{
-    // 角度、平均轮速、轮速差。只发文本，不阻塞等待整帧发完。
-    if (!car.plot) return;
-    char line[64] = "[plot,";
-    Text_Add(line, sizeof line, angle);
-    strcat(line, ",");
-    Text_Add(line, sizeof line, (car.leftSpeed + car.rightSpeed) / 2);
-    strcat(line, ",");
-    Text_Add(line, sizeof line, car.leftSpeed - car.rightSpeed);
-    strcat(line, "]");
-    Serial_Send(line);
 }

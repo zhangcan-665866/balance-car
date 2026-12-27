@@ -1,3 +1,4 @@
+// 串口模块（USART2/接收中断/缓冲队列）：收发字节，供遥控协议和运行数据传输使用。
 #include "Board.h"
 #include "Config.h"
 #include "Remote.h"

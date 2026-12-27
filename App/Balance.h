@@ -10,4 +10,3 @@ extern float angle, angleAcc, angleGyro;
 void Balance_Reset(void);
 void Attitude_Update(const Sample *s, float bias, float seconds);
 void Balance_Inner(int16_t *left, int16_t *right);
-void Balance_Outer(float left, float right);

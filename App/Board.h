@@ -25,7 +25,6 @@
 /* PA13、PA14 专供 SWD 调试，不重映射。 */
 
 void KeyLED_Init(void);
-uint8_t Key_Read(void);
 void LED_Set(uint8_t on);
 void Motor_Lock(void);
 void Motor_Init(void);
@@ -43,5 +42,3 @@ void Bus_Init(void);
 uint8_t Bus_Write(uint8_t addr, uint8_t reg, const uint8_t *data, uint8_t size);
 uint8_t Bus_Read(uint8_t addr, uint8_t reg, uint8_t *data, uint8_t size);
 uint8_t OLED_Init(void);
-void OLED_Show(void);
-uint8_t OLED_Step(void);

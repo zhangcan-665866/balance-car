@@ -1,86 +1,70 @@
-# R4 平衡小车 · STM32F103C8T6 标准库完整工程
+# R4 双轮平衡车
 
-直接从 [App/main.c 的 main 函数](App/main.c#L69) 开始。初始化部分从上往下执行一次，while 循环按时间调用各模块。按 F12 进入定义，Alt+左箭头返回。注释写在各个调用和实现旁边。
+STM32F103C8T6 · SPL · S50 T+6。打开此目录即可编译当前 70 秒双环固件。
 
-## 从主程序读到车轮
+## 阅读顺序
 
-| 文件 | 主要内容 |
+| 文件 | 从哪里看起 |
 |---|---|
-| [App/Board.h](App/Board.h) · [App/Config.h](App/Config.h) | R4 物理引脚、串口速率、方向、减速比、启动条件 |
-| [Hardware/Clock.c](Hardware/Clock.c) · [KeyLED.c](Hardware/KeyLED.c) | 系统节拍、上拉按键、LED |
-| [Hardware/MyI2C.c](Hardware/MyI2C.c) · [MPU6050.c](Hardware/MPU6050.c) | 开漏通信、读 WHO_AM_I、量程和连续采样 |
-| [App/Car.c](App/Car.c) | 校准、按键、状态切换、轮速、异常停机 |
-| [App/Balance.c](App/Balance.c) · [PID.c](App/PID.c) | 互补滤波、直立内环、速度与转向外环 |
-| [Hardware/Encoder.c](Hardware/Encoder.c) · [Motor.c](Hardware/Motor.c) · [App/Drive.h](App/Drive.h) | AB 计数、双路 PWM、方向与待机 |
-| [Hardware/Serial.c](Hardware/Serial.c) · [App/Remote.c](App/Remote.c) | USART2 接收中断、拆包校验、蓝牙遥控和调参 |
-| [Hardware/OLED.c](Hardware/OLED.c) · [App/Text.c](App/Text.c) | 运行信息、三环参数、数值格式化 |
-
-[代码阅读笔记](Docs/学习路线.md) 解释指针、结构体、标准库函数和程序调用顺序。[原始焊盘网络表](Docs/R4-pads.csv) 来自 R4 的 `06-R4-TB6612-L1-checked.epro2`。
+| [App/main.c](App/main.c) | 在 main 里看初始化和主循环。每 10 ms 读取传感器、调用 Trial_Step，检查联锁后才向电机输出 |
+| [App/Config.h](App/Config.h) | **全部可调参数总表**：PID、目标角、死区、运行时限、速度环、蓝牙行驶、保护阈值和滤波系数，均带中文说明和单位 |
+| [App/Trial.c](App/Trial.c) | Trial_Step 管启动和直立控制，SpeedStep 每 50 ms 调整目标角并处理蓝牙目标速度，Feedback 检查上一拍轮子反馈。数值均引用 Config.h |
+| [App/Car.c](App/Car.c) | 静止校准与传感器故障判断。调参模式校准后 car.state 为 CONFIG_REQUIRED，实际启动状态看 t.phase |
+| [App/Balance.c](App/Balance.c)、[App/PID.c](App/PID.c) | 互补滤波、直立环和 PID 运算。结构体初值也来自 Config.h，不再另存一份增益 |
+| [App/Remote.c](App/Remote.c) | 蓝牙命令解析和参数范围 |
+| [App/Board.h](App/Board.h)、[App/Config.h](App/Config.h) | 引脚、方向和编码器倍率。对应 [PCB 焊盘表](Docs/R4-pads.csv) 和 Hardware 驱动 |
 
 ## 编译与调试
 
-打开整个 `D:\xiaoche\BalanceCar_R4_SPL`。Ctrl+Shift+B 编译实板，build/R4.elf 带调试符号，同时生成 hex、bin 和 map。F5 有两个配置。
+- Ctrl+Shift+B 运行电脑测试并编译固件，输出 build/R4.elf、R4.hex、R4.bin。命令行也可执行下方命令。
+- Ctrl+Alt+F 调用本机已绑定的“编译并烧录”任务。先退出调试，关 SW5、拔电池、摘 JP1，接好核心板 USB 和 ST-LINK。保存修改后按快捷键，测试和编译通过后自动写入、校验、复位运行，不启动 GDB。若显示 DEBUG LOCK，断电拔掉 ST-LINK 再上电。换电脑可从“终端 → 运行任务”选择“编译并烧录”。
+- F5 会通过 ST-LINK **覆盖板上固件** 并暂停在 main。烧录前关 SW5、断开电池、摘下 JP1。调试器连接时电机锁定。
+- 依赖 C:/mingw64/bin/gcc.exe、.tools/gcc 和 .tools/ocd。VS Code 默认隐藏工具、编译产物和 Tests/ControlTest.c。需要查看测试时可在 .vscode/settings.json 的 files.exclude 中取消隐藏。
 
-- **01 整车控制仿真** 在电脑运行 [Lab/CarTest.c](Lab/CarTest.c)。它把模拟传感器和串口数据送入实板共用的控制代码。在第 81 行停下，可看到示例角度约 0.99°，左右 PWM 请求均为 12。这是算法测试，不能判断车能否站稳。
-- **02 实板 ST-LINK** 会写入芯片并覆盖原固件，然后停在 main。接线前断电，先断开电机和电池，按下载器丝印接 SWDIO→PA13、SWCLK→PA14、GND→GND。确认目标板电压参考、供电和 BOOT0 位置。若用核心板 USB 单独供电，先摘掉 JP1，避免与板上 5 V 并联。调试器连接时程序禁止运行电机。
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File build.ps1 board
+~~~
 
-在 PowerShell 运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 check` 会执行电脑测试并编译实板，无需下载器。工程内 .tools 存放 Arm GNU 13.3 和 OpenOCD。电脑测试使用本机 C:/mingw64/bin 的 GCC 和 GDB。所有自写源码均为 UTF-8，C11，-O0。
+## 当前实车参数
 
-## R4 接口
+直立环 Kp 5、Kd 1.5，速度环 Kp 1、Ki 0.01。基准角 +6°，速度环补偿最多 ±4°。PWM 上限 50%，每拍最多增加 3 个百分点。启动角限 ±15°，运行倾倒保护 40°。板上没有直接电流测量。
 
-| 接口 | 引脚 | 说明 |
+**以后只改 [App/Config.h](App/Config.h)，不要再去 `.c` 文件里找魔法数字。** 该文件按机械/方向、PWM 与左右轮补偿、上电默认 PID、平衡目标与蓝牙行驶、直立死区、启动/冷却/运行时限、保护阈值、IMU 校准与滤波、通信显示与滑杆范围分节，每项都有中文说明和单位。例如 `ANGLE_KP_DEFAULT`/`ANGLE_KD_DEFAULT` 是直立 P/D，`SPEED_KP_DEFAULT`/`SPEED_KI_DEFAULT` 是速度 P/I，`RUN_LIMIT_MS` 是运行时限，`DEADBAND_ENTER_DEG`/`DEADBAND_EXIT_DEG` 与对应 `_PWM` 是死区，`TILT_RUN_LIMIT_DEG` 是运行倾角保护。改完必须重新编译并烧录；主机测试中的具体数值断言也会检查重构前后行为。
+
+蓝牙 `[save]` 的记录优先级高于 `Config.h`：如果 Flash 中已有有效保存记录，上电会先读 Config.h 默认值，再用保存的 `AngleKp、AngleKd、SpeedKp、SpeedKi` 覆盖这四项。因此改了 Config.h 的四项默认增益却没看到变化时，先检查是否存有旧记录（可重新 `[save]`，或让调试器整片擦除后再烧录）。其余参数不走 `[save]`，直接以 Config.h 为准。
+
+待机松开按键后可发 [slider,AngleKp,5]、[slider,AngleKd,1.5]、[slider,SpeedKp,1]、[slider,SpeedKi,0.01]。运行期间约每 100 ms 回传 [pd,角度,PWM,左计数,右计数,目标角,左轮速,右轮速]。
+
+### 左右轮死区补偿
+
+[App/Config.h](App/Config.h) 中的四个 OFFSET 按车轮实际行驶方向配置，左前 8、左后 9、右前 6、右后 5，单位为 PWM 百分点。它们是根据空载启动测试选择的初始补偿值，带载效果待验证。整车保留 PID 原有 3 点偏移，在未加偏移的输出幅值从 0 到 3 之间逐步补齐差值。静止消抖或零指令时两轮关闭，换向前先归零。每轮独立限制增幅、峰值并检查堵转。
+
+蓝牙 pd 帧和 OLED 停机快照中的 PWM 取两轮中绝对值较大的有符号指令。四个补偿值随固件编译，蓝牙 [save] 仍只保存原有四项 PID 增益。独立测试见 [死区检测说明](Lab/Deadzone/README.md)。
+
+### 蓝牙按住行驶，松开保持平衡
+
+先用 SW1 启动平衡，再用 HC-05 串口助手发送 ASCII 文本，保留方括号。两个按钮都设置为按下立即发送、按住每 100 ms 重发、松开停止重发并发送一次松开指令。
+
+| 按钮 | 按住 | 松开 |
 |---|---|---|
-| SW1~SW4 | PA4、PA5、PB0、PB1 | 按下为低，PC13 假定为低有效的板载灯 |
-| J4/J5 左 A | PA8、PB12、PB13 | TIM1_CH1、AIN1、AIN2 |
-| J4/J5 右 B | PA9、PB14、PB15 | TIM1_CH2、BIN1、BIN2 |
-| TB6612 待机 | PB10 | 经 R11 和 SW5 到 STBY，复位后默认低 |
-| J6、J7 | PA0/PA1、PA6/PA7 | 左 TIM2，右 TIM3。JP2 连接编码器 3.3 V |
-| J10、J11 | PB6、PB7 | SCL、SDA，共用 3.3 V 上拉。OLED 按 SSD1306 128×64、0x3C；MPU6050 为 0x68。PB11 预留 |
-| J12、J13 | PA2、PA3 | USART2，9600 8N1。JP3 1–2 选 TTL、2–3 选蓝牙。PA2 同时发给两边，串口信号用 3.3 V 逻辑 |
+| 前进 | `[forward]` | `[brake]` |
+| 后退 | `[backward]` | `[brake]` |
 
-## 上电与按键
+目标轮速为 ±0.6 转/秒，每 50 ms 改变 0.2 转/秒。若 300 ms 没有收到新的方向指令，自动按松键处理。目标回零后继续平衡，实际停车距离取决于路面和调参。请勿设置松键后仍持续发送的定时任务。
 
-**默认不带动电机。** 先确认核心板外部晶振是 8 MHz，PLL 后主频为 72 MHz。上电静止约一秒，程序估计陀螺仪零偏。显示 KEEP STILL 时保持静止，IMU LOST 时检查传感器，SET CONFIG 表示实车参数仍未确认。
+行驶期间约每 200 ms 回传一次 `[v,目标轮速,左轮实测,右轮实测]`，目标回零时再发一次。单位为轮轴转/秒，正值向前。原 `[pd,...]` 格式保持不变。
 
-1. 断开动力线，保留编码器供电与共地。手转轮轴 10 圈，读取 car.leftTotal 或 car.rightTotal 的前后差。减速比约等于差值绝对值除以 440，前提为 11 PPR、四倍计数。不要照抄教程的 9.27666。
-2. 实测电机方向和编码器符号。向前转动时修正后的两轮速度应同为正。先核对 IMU 安装轴和角度正负，竖直读数用 PITCH_ZERO_DEG 修正。若轴不同，应同时修改 Attitude_Update 的加速度轴和角速度轴。
-3. 确认电机额定电压、堵转电流、驱动能力和供电。R4 的 VM 接电池，2S 满电约 8.4 V。若电机额定 6 V，先解决供电适配问题，PWM 限幅不能证明兼容。SW5 不保证电池母线断电。
-4. 只有实车核验后才在 Config.h 填 GEAR_RATIO 并将 DRIVE_VERIFIED 设为 1，重新编译。先用限流电源和固定支架验证方向。程序采用教程示例增益，实车需重新整定，不能保证首次启动就站稳。
+未启动平衡或 SpeedKp 和 SpeedKi 同时为零时，行驶指令返回 `[ERR]`。方向不会保存。原有 `[stop]` 会关闭电机，单独设为急停键。运行时限和保护仍然有效。
 
-| 按键 | 行为 |
-|---|---|
-| SW1 | 非调试状态，校准并配置完成，车身近竖直且静止至少 0.3 秒，先松开再长按约 1.2 秒启动。运行中松开后再按停机 |
-| SW2 | 停机时重做陀螺仪静止校准 |
-| SW3 | 切换 OLED 数据页与 PID 页 |
-| SW4 | 优先停止驱动。软件停机不能替代切断动力电源 |
+### 蓝牙保存参数
 
-读传感器失败、控制周期超时或接收停止命令都会退出运行。独立看门狗首次运行时启用，之后直到复位持续工作。摇杆断联超过 350 ms 会把运动目标归零，维持直立控制。
+1. 等屏幕显示 HOLD SW1，松开所有按键。逐条发送调参命令，每条等到 [OK]。
+2. 单独发送小写 `[save]`。收到 [OK] 后再断电。收到 [ERR] 时检查待机状态和按键，未确认成功前不要依赖本次保存。
+3. 重新上电后在 OLED 查看 P、D、Vk、Vi。未保存的调整会丢失。保存只涉及上述四项，机械平衡点仍为 +6°。恢复默认值时按上面的四条命令重新设置，再发 [save]。
 
-### TB6612 整车试车保护
+链接脚本预留最后两页 0x0800F800、0x0800FC00，固件区 62 KiB。交替保存并校验，数值相同不重复写入。启动时选择最新有效记录，两页均无效时使用默认值。整片擦除会清空参数。
 
-整车仍保持 `DRIVE_VERIFIED=0`。下列试验初值集中在 [Config.h](App/Config.h)，仅在整车进入 RUNNING 后生效。独立的 InnerSim 保留完整模拟数值，MotorJog 仍使用自己的点动保护。每轮实际请求最多 15%，每个 10 ms 控制周期最多增加 3 个百分点，减小立即生效，反向先归零一拍。
-
-| OLED 提示 | 停机条件 |
-|---|---|
-| STALL L / STALL R | 对应轮输出至少 8%，连续 120 ms 缺少有效反馈。每次 50 ms 采样的净计数绝对值至少为 2 才算有效 |
-| HIGH PWM | 连续 200 ms 至少一轮输出达到 13% |
-| TRIAL TILT | 运行中倾角绝对值达到 20°。非运行状态仍保留原 50° 检查 |
-| TRIAL END | 每次启动满 1 秒 |
-
-上述任一条件触发后两轮停机，保留原因至复位。先断电排查，不能用按键或蓝牙清除。编码器停滞可能来自堵转、断线或起动力矩不足，禁止用手阻挡车轮测试。软件没有电流采样，不能检测瞬时过流，也不能证明 2S 供电与 6 V 电机兼容。仅供悬空短时验证，不用于落地平衡。
-
-## 江协蓝牙文本协议
-
-方括号也是报文的一部分。串口和蓝牙共用协议。遥控端不能直接启动电机。
-
-| 示例 | 行为 |
-|---|---|
-| `[slider,AngleKp,5.2]` | 仅停机时可改增益，范围 0~100，复位恢复源码初值 |
-| `[joystick,0,25,-10,0]` | 运行中接收 LH、LV、RH、RV，速度目标 LV/25，转向目标 RH/25。每项 -100~100 |
-| `[key,Plot,1]` 或 `[key,Plot,0]` | 开关 10 Hz 回传，格式为 [plot,角度,平均轮速,轮速差] |
-| `[stop]` 或 `[key,Stop,1]` | 停机 |
-
-滑杆名支持 AngleKp/Ki/Kd、SpeedKp/Ki/Kd、TurnKp/Ki/Kd 和 Offset。每项都使用完整名称，如 SpeedKi。成功修改会返回 [OK]，滑杆值无效或运行时调参返回 [ERR]。其他畸形帧会丢弃。
+按住 SW1 等 RELEASE TO RUN，松开并保持稳定后启动。再次按 SW1 提前结束。SW4 或 [stop] 急停。单次运行上限 70 秒。停机后的 PK 是本次实际 PWM 峰值。
 
 ## 移植依据
 
